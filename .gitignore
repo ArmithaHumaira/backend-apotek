@@ -1,0 +1,12 @@
+node_modules/
+.env
+
+.agents/
+.claude/
+.cursor/
+.devin/
+
+.agents/
+.claude/
+.cursor/
+.devin/
