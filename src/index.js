@@ -2,6 +2,8 @@ const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
 
+const productRoutes = require('./routes/productRoutes');
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -16,6 +18,9 @@ app.get('/', (req, res) => {
     message: 'API Kasir & Inventaris Apotek PT Sistem Kode berjalan dengan lancar!',
   });
 });
+
+// Routes API
+app.use('/api/products', productRoutes);
 
 // Jalankan Server
 app.listen(PORT, () => {
