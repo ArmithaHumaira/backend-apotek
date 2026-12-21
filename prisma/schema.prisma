@@ -1,0 +1,87 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  KASIR
+  DRIVER
+  USER
+}
+
+enum DeliveryMethod {
+  PICKUP
+  DELIVERY
+}
+
+enum PaymentMethod {
+  QRIS
+  COD
+}
+
+enum OrderStatus {
+  PENDING
+  DIBAYAR
+  DIPROSES
+  SIAP_DIAMBIL
+  SIAP_DIANTAR
+  DIANTAR
+  SELESAI
+  DIBATALKAN
+}
+
+model User {
+  id         Int      @id @default(autoincrement())
+  nama       String
+  email      String   @unique
+  password   String
+  role       Role     @default(USER)
+  orders     Order[]  @relation("UserOrders")
+  deliveries Order[]  @relation("DriverOrders")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
+model Product {
+  id         Int         @id @default(autoincrement())
+  namaProduk String
+  harga      Int
+  stok       Int         @default(0)
+  keterangan String      @default("")
+  orderItems OrderItem[]
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+}
+
+model Order {
+  id               Int            @id @default(autoincrement())
+  userId           Int
+  user             User           @relation("UserOrders", fields: [userId], references: [id])
+  driverId         Int?
+  driver           User?          @relation("DriverOrders", fields: [driverId], references: [id])
+  metodePengiriman DeliveryMethod
+  metodePembayaran PaymentMethod
+  alamatPengiriman String?
+  catatan          String?
+  ongkir           Int            @default(0)
+  totalHarga       Int
+  status           OrderStatus    @default(PENDING)
+  orderItems       OrderItem[]
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+}
+
+model OrderItem {
+  id          Int     @id @default(autoincrement())
+  orderId     Int
+  order       Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   Int
+  product     Product @relation(fields: [productId], references: [id])
+  qty         Int
+  hargaSatuan Int
+}

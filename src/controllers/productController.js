@@ -1,14 +1,34 @@
 const prisma = require('../config/prisma');
 
-// GET /api/products - Ambil semua produk
+// Helper untuk menambahkan deep link mobileUrl ke objek produk
+const appendMobileUrl = (product) => ({
+  ...product,
+  mobileUrl: `apotekapp://product/${product.id}`,
+});
+
+// GET /api/products - Ambil semua produk (publik, mendukung ?search=)
 const getAllProducts = async (req, res) => {
   try {
+    const search = req.query.search ? String(req.query.search).trim() : '';
+
+    const where = search
+      ? {
+          namaProduk: {
+            contains: search,
+            mode: 'insensitive',
+          },
+        }
+      : undefined;
+
     const products = await prisma.product.findMany({
+      where,
       orderBy: { id: 'desc' },
     });
+
     res.json({
       success: true,
-      data: products,
+      message: 'Berhasil mengambil data produk',
+      data: products.map(appendMobileUrl),
     });
   } catch (error) {
     res.status(500).json({
@@ -19,10 +39,17 @@ const getAllProducts = async (req, res) => {
   }
 };
 
-// GET /api/products/:id - Detail 1 produk
+// GET /api/products/:id - Detail 1 produk (publik)
 const getProductById = async (req, res) => {
   try {
     const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID produk tidak valid',
+      });
+    }
+
     const product = await prisma.product.findUnique({ where: { id } });
 
     if (!product) {
@@ -34,7 +61,8 @@ const getProductById = async (req, res) => {
 
     res.json({
       success: true,
-      data: product,
+      message: 'Berhasil mengambil detail produk',
+      data: appendMobileUrl(product),
     });
   } catch (error) {
     res.status(500).json({
@@ -84,6 +112,12 @@ const createProduct = async (req, res) => {
 const updateProduct = async (req, res) => {
   try {
     const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID produk tidak valid',
+      });
+    }
     const { namaProduk, harga, stok, keterangan } = req.body;
 
     const existing = await prisma.product.findUnique({ where: { id } });
@@ -122,6 +156,12 @@ const updateProduct = async (req, res) => {
 const deleteProduct = async (req, res) => {
   try {
     const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID produk tidak valid',
+      });
+    }
 
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) {
