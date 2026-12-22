@@ -6,6 +6,20 @@ const appendMobileUrl = (product) => ({
   mobileUrl: `apotekapp://product/${product.id}`,
 });
 
+const parsePositivePrice = (value) => {
+  if (value === '' || value === null || typeof value === 'boolean') return null;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1) return null;
+  return num;
+};
+
+const parseNonNegativeStock = (value) => {
+  if (value === '' || value === null || typeof value === 'boolean') return null;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0) return null;
+  return num;
+};
+
 // GET /api/products - Ambil semua produk (publik, mendukung ?search=)
 const getAllProducts = async (req, res) => {
   try {
@@ -78,18 +92,34 @@ const createProduct = async (req, res) => {
   try {
     const { namaProduk, harga, stok, keterangan } = req.body;
 
-    if (!namaProduk || harga === undefined || stok === undefined) {
+    if (!namaProduk || !String(namaProduk).trim() || harga === undefined || stok === undefined) {
       return res.status(400).json({
         success: false,
         message: 'namaProduk, harga, dan stok wajib diisi',
       });
     }
 
+    const parsedHarga = parsePositivePrice(harga);
+    if (parsedHarga === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'harga harus berupa bilangan bulat positif (minimal 1)',
+      });
+    }
+
+    const parsedStok = parseNonNegativeStock(stok);
+    if (parsedStok === null) {
+      return res.status(400).json({
+        success: false,
+        message: 'stok harus berupa bilangan bulat non-negatif (minimal 0)',
+      });
+    }
+
     const product = await prisma.product.create({
       data: {
-        namaProduk,
-        harga: Number(harga),
-        stok: Number(stok),
+        namaProduk: String(namaProduk).trim(),
+        harga: parsedHarga,
+        stok: parsedStok,
         keterangan: keterangan || '',
       },
     });
@@ -128,14 +158,48 @@ const updateProduct = async (req, res) => {
       });
     }
 
+    const data = {};
+
+    if (namaProduk !== undefined) {
+      const trimmedNama = String(namaProduk).trim();
+      if (!trimmedNama) {
+        return res.status(400).json({
+          success: false,
+          message: 'namaProduk tidak boleh kosong',
+        });
+      }
+      data.namaProduk = trimmedNama;
+    }
+
+    if (harga !== undefined) {
+      const parsedHarga = parsePositivePrice(harga);
+      if (parsedHarga === null) {
+        return res.status(400).json({
+          success: false,
+          message: 'harga harus berupa bilangan bulat positif (minimal 1)',
+        });
+      }
+      data.harga = parsedHarga;
+    }
+
+    if (stok !== undefined) {
+      const parsedStok = parseNonNegativeStock(stok);
+      if (parsedStok === null) {
+        return res.status(400).json({
+          success: false,
+          message: 'stok harus berupa bilangan bulat non-negatif (minimal 0)',
+        });
+      }
+      data.stok = parsedStok;
+    }
+
+    if (keterangan !== undefined) {
+      data.keterangan = keterangan;
+    }
+
     const product = await prisma.product.update({
       where: { id },
-      data: {
-        ...(namaProduk !== undefined && { namaProduk }),
-        ...(harga !== undefined && { harga: Number(harga) }),
-        ...(stok !== undefined && { stok: Number(stok) }),
-        ...(keterangan !== undefined && { keterangan }),
-      },
+      data,
     });
 
     res.json({
@@ -178,6 +242,13 @@ const deleteProduct = async (req, res) => {
       message: 'Produk berhasil dihapus',
     });
   } catch (error) {
+    if (error.code === 'P2003') {
+      return res.status(409).json({
+        success: false,
+        message: 'Produk tidak dapat dihapus karena sudah memiliki riwayat pesanan.',
+      });
+    }
+
     res.status(500).json({
       success: false,
       message: 'Gagal menghapus produk',

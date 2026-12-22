@@ -141,7 +141,12 @@ Semua enum `OrderStatus` yang tersedia: `PENDING`, `DIBAYAR`, `DIPROSES`, `SIAP_
    ```text
    PENDING → DIPROSES → SIAP_DIAMBIL → SELESAI
    ```
-   - `ongkir` selalu `0` dan `alamatPengiriman` bernilai `null`.
+   - `ongkir` selalu dihitung server sebesar `0` dan `alamatPengiriman` bernilai `null`.
+   - Aturan transisi status ketat (loncatan atau mundur ditolak dengan `400 Bad Request`):
+     - `PENDING` / `DIBAYAR` → `DIPROSES` atau `DIBATALKAN`
+     - `DIPROSES` → `SIAP_DIAMBIL` atau `DIBATALKAN`
+     - `SIAP_DIAMBIL` → `SELESAI` atau `DIBATALKAN`
+     - `SELESAI` & `DIBATALKAN` bersifat **terminal** (tidak dapat diubah lagi).
    - Status `SIAP_DIANTAR` dan `DIANTAR` tidak diizinkan untuk pesanan `PICKUP`.
 
 2. **Pesanan `DELIVERY` (Antar ke Alamat):**
@@ -149,13 +154,19 @@ Semua enum `OrderStatus` yang tersedia: `PENDING`, `DIBAYAR`, `DIPROSES`, `SIAP_
    PENDING → DIPROSES → SIAP_DIANTAR → DIANTAR → SELESAI
    ```
    - `alamatPengiriman` wajib diisi.
-   - `ongkir` default `10000` jika tidak dikirim oleh client (harus bilangan bulat `>= 0`).
+   - `ongkir` dihitung **sepenuhnya oleh server** sebesar `10000` (`DEFAULT_DELIVERY_FEE`). Nilai `ongkir` yang dikirim client di `req.body` diabaikan.
+   - Aturan transisi status ketat:
+     - `PENDING` / `DIBAYAR` → `DIPROSES` atau `DIBATALKAN`
+     - `DIPROSES` → `SIAP_DIANTAR` atau `DIBATALKAN`
+     - `SIAP_DIANTAR` → `DIBATALKAN` (Admin/Kasir tidak dapat langsung mengubah ke `DIANTAR`)
+     - `DIANTAR` → hanya driver yang ditugaskan yang dapat menyelesaikan ke `SELESAI` via `PATCH /api/orders/:id/complete-delivery`.
+     - `SELESAI` & `DIBATALKAN` bersifat **terminal** (tidak dapat diubah lagi).
    - Status `SIAP_DIAMBIL` tidak diizinkan untuk pesanan `DELIVERY`.
-   - Saat berstatus `SIAP_DIANTAR`, `DRIVER` dapat mengambil pesanan melalui `PATCH /api/orders/:id/take-delivery` (status berubah menjadi `DIANTAR`), lalu menyelesaikannya melalui `PATCH /api/orders/:id/complete-delivery` (status menjadi `SELESAI`).
+   - Saat berstatus `SIAP_DIANTAR`, `DRIVER` mengambil pesanan melalui `PATCH /api/orders/:id/take-delivery` (`SIAP_DIANTAR` → `DIANTAR`), lalu menyelesaikannya melalui `PATCH /api/orders/:id/complete-delivery` (`DIANTAR` → `SELESAI`).
 
 3. **Status Tambahan:**
    - `DIBAYAR`: Digunakan setelah pembayaran (mis. QRIS) dikonfirmasi.
-   - `DIBATALKAN`: Jika pesanan dibatalkan dari status aktif (sebelum `DIBATALKAN` / `SELESAI`), stok produk otomatis dikembalikan ke inventaris.
+   - `DIBATALKAN`: Bersifat terminal. Saat pesanan dibatalkan dari status aktif, stok produk dikembalikan ke inventaris **hanya satu kali** (dilindungi update bersyarat dalam transaksi DB).
 
 ---
 
@@ -338,6 +349,8 @@ Mendukung pencarian *case-insensitive* pada `namaProduk` menggunakan `?search=`.
 ```
 
 #### 7. `DELETE /api/products/:id` (`ADMIN`)
+Menghapus produk berdasarkan `id`. Jika produk sudah pernah digunakan pada riwayat pesanan (`OrderItem`), API mengembalikan `409 Conflict` (`"Produk tidak dapat dihapus karena sudah memiliki riwayat pesanan."`).
+
 **Response (`200 OK`):**
 ```json
 {
@@ -351,7 +364,7 @@ Mendukung pencarian *case-insensitive* pada `namaProduk` menggunakan `?search=`.
 ### Detail Endpoint Orders (`/api/orders`)
 
 #### 8. `POST /api/orders` (`USER`, `KASIR`)
-Membuat pesanan baru di dalam `prisma.$transaction`: memvalidasi stok, menghitung `totalHarga` (+ `ongkir` untuk `DELIVERY`), dan mengurangi `stok` produk secara otomatis.
+Membuat pesanan baru di dalam `prisma.$transaction`: memvalidasi stok, menghitung `ongkir` secara otomatis di server (`0` untuk `PICKUP`, `10000` untuk `DELIVERY` — nilai `ongkir` dari client diabaikan), menghitung `totalHarga`, dan mengurangi `stok` produk secara otomatis.
 
 **Contoh Request Body — `PICKUP`:**
 ```json
@@ -373,7 +386,6 @@ Membuat pesanan baru di dalam `prisma.$transaction`: memvalidasi stok, menghitun
   "metodePembayaran": "COD",
   "alamatPengiriman": "Jl. Merdeka No. 12, Jakarta Pusat",
   "catatan": "Titip di pos satpam jika tidak di tempat",
-  "ongkir": 10000,
   "items": [
     { "productId": 1, "qty": 2 },
     { "productId": 4, "qty": 1 }

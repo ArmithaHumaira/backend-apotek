@@ -12,7 +12,27 @@ const VALID_ORDER_STATUSES = [
   'SELESAI',
   'DIBATALKAN',
 ];
-const DEFAULT_ONGKIR = 10000;
+const DEFAULT_DELIVERY_FEE = 10000;
+
+const ALLOWED_STATUS_TRANSITIONS = {
+  PICKUP: {
+    PENDING: ['DIPROSES', 'DIBATALKAN'],
+    DIBAYAR: ['DIPROSES', 'DIBATALKAN'],
+    DIPROSES: ['SIAP_DIAMBIL', 'DIBATALKAN'],
+    SIAP_DIAMBIL: ['SELESAI', 'DIBATALKAN'],
+    SELESAI: [],
+    DIBATALKAN: [],
+  },
+  DELIVERY: {
+    PENDING: ['DIPROSES', 'DIBATALKAN'],
+    DIBAYAR: ['DIPROSES', 'DIBATALKAN'],
+    DIPROSES: ['SIAP_DIANTAR', 'DIBATALKAN'],
+    SIAP_DIANTAR: ['DIBATALKAN'],
+    DIANTAR: [],
+    SELESAI: [],
+    DIBATALKAN: [],
+  },
+};
 
 const orderInclude = {
   user: {
@@ -50,7 +70,6 @@ const createOrder = async (req, res) => {
       metodePembayaran,
       alamatPengiriman,
       catatan,
-      ongkir,
       items,
     } = req.body;
 
@@ -99,16 +118,8 @@ const createOrder = async (req, res) => {
       qtyByProductId.set(productId, (qtyByProductId.get(productId) || 0) + qty);
     }
 
-    let ongkirValue = 0;
-    if (metodePengiriman === 'DELIVERY') {
-      ongkirValue = ongkir !== undefined ? Number(ongkir) : DEFAULT_ONGKIR;
-      if (!Number.isInteger(ongkirValue) || ongkirValue < 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'ongkir harus berupa bilangan bulat non-negatif',
-        });
-      }
-    }
+    // Ongkir dihitung sepenuhnya di server (abaikan nilai ongkir dari client)
+    const ongkirValue = metodePengiriman === 'DELIVERY' ? DEFAULT_DELIVERY_FEE : 0;
 
     const order = await prisma.$transaction(async (tx) => {
       let subtotal = 0;
@@ -327,6 +338,13 @@ const updateOrderStatus = async (req, res) => {
       });
     }
 
+    if (normalizedStatus === 'DIANTAR') {
+      return res.status(400).json({
+        success: false,
+        message: 'Status DIANTAR hanya dapat diatur oleh driver saat mengambil pengantaran.',
+      });
+    }
+
     const existing = await prisma.order.findUnique({
       where: { id },
       include: { orderItems: true },
@@ -346,23 +364,52 @@ const updateOrderStatus = async (req, res) => {
       });
     }
 
-    if (
-      existing.metodePengiriman === 'PICKUP' &&
-      (normalizedStatus === 'SIAP_DIANTAR' || normalizedStatus === 'DIANTAR')
-    ) {
+    if (existing.metodePengiriman === 'PICKUP' && normalizedStatus === 'SIAP_DIANTAR') {
       return res.status(400).json({
         success: false,
-        message: `Status ${normalizedStatus} hanya berlaku untuk pesanan DELIVERY`,
+        message: 'Status SIAP_DIANTAR hanya berlaku untuk pesanan DELIVERY',
+      });
+    }
+
+    const allowedNext =
+      ALLOWED_STATUS_TRANSITIONS[existing.metodePengiriman]?.[existing.status] || [];
+
+    if (!allowedNext.includes(normalizedStatus)) {
+      let message;
+      if (existing.status === 'DIANTAR') {
+        message =
+          'Pesanan sedang diantar. Hanya driver yang ditugaskan yang dapat menyelesaikan pengantaran melalui endpoint complete-delivery.';
+      } else if (allowedNext.length === 0) {
+        message = `Status pesanan ${existing.status} bersifat final dan tidak dapat diubah lagi.`;
+      } else {
+        message = `Transisi status tidak valid dari ${existing.status} ke ${normalizedStatus} untuk pesanan ${existing.metodePengiriman}. Status yang diizinkan: ${allowedNext.join(', ')}.`;
+      }
+
+      return res.status(400).json({
+        success: false,
+        message,
       });
     }
 
     const updatedOrder = await prisma.$transaction(async (tx) => {
-      // Kembalikan stok jika pesanan dibatalkan dari status aktif (belum DIBATALKAN / SELESAI)
-      if (
-        normalizedStatus === 'DIBATALKAN' &&
-        existing.status !== 'DIBATALKAN' &&
-        existing.status !== 'SELESAI'
-      ) {
+      // Update bersyarat pada status sebelumnya untuk mencegah race condition & pengembalian stok ganda
+      const updated = await tx.order.updateMany({
+        where: {
+          id,
+          status: existing.status,
+        },
+        data: { status: normalizedStatus },
+      });
+
+      if (updated.count === 0) {
+        throw createHttpError(
+          409,
+          'Status pesanan telah diubah oleh proses lain. Silakan coba lagi.'
+        );
+      }
+
+      // Kembalikan stok hanya sekali saat bertransisi ke DIBATALKAN (DIBATALKAN bersifat terminal)
+      if (normalizedStatus === 'DIBATALKAN') {
         for (const item of existing.orderItems) {
           await tx.product.update({
             where: { id: item.productId },
@@ -371,9 +418,8 @@ const updateOrderStatus = async (req, res) => {
         }
       }
 
-      return tx.order.update({
+      return tx.order.findUnique({
         where: { id },
-        data: { status: normalizedStatus },
         include: orderInclude,
       });
     });
@@ -384,10 +430,11 @@ const updateOrderStatus = async (req, res) => {
       data: updatedOrder,
     });
   } catch (error) {
-    return res.status(500).json({
+    const statusCode = error.statusCode || 500;
+    return res.status(statusCode).json({
       success: false,
-      message: 'Gagal memperbarui status pesanan',
-      error: error.message,
+      message: error.statusCode ? error.message : 'Gagal memperbarui status pesanan',
+      ...(statusCode === 500 && { error: error.message }),
     });
   }
 };
